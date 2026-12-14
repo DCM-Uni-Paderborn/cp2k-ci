@@ -12,6 +12,8 @@ import psycopg
 import google.auth.transport.requests
 import google.auth.compute_engine
 
+MAX_JOB_AGE_HOURS = 10
+
 # ======================================================================================
 JobAnnotations = TypedDict(
     "JobAnnotations",
@@ -103,8 +105,9 @@ class JobsUtil:
         )  # type: ignore
         # Sign the URL.
         blob = self.output_bucket.blob(path)
+        expiration = datetime.now(timezone.utc) + timedelta(hours=MAX_JOB_AGE_HOURS + 1)
         upload_url = blob.generate_signed_url(
-            expiration=datetime.now(timezone.utc) + timedelta(hours=24),
+            expiration=expiration,
             method="PUT",
             content_type=content_type,
             credentials=signing_credentials,
@@ -136,13 +139,22 @@ class JobsUtil:
     # ----------------------------------------------------------------------------------
     def check_all_job_healths(self) -> None:
         with self.db.cursor() as cur:
-            cur.execute("""UPDATE jobs SET state='CANCELED', finished=now()
-                            WHERE state='CANCELING' AND worker IS null""")
-            cur.execute("""UPDATE jobs SET state='CI_ERROR', finished=now()
-                            WHERE state != 'NEW' AND finished IS null
-                            AND (age(now(), heartbeat) > INTERVAL '5 minutes')""")
+            cur.execute(f"""UPDATE jobs SET state='CANCELING'
+                WHERE finished IS null
+                AND (age(now(), created) > INTERVAL '{MAX_JOB_AGE_HOURS} hours')""")
             if cur.rowcount > 0:
-                print(f"Watchdog found {cur.rowcount} abandoned job.")
+                print(f"Watchdog found {cur.rowcount} jobs that are too old.")
+
+            cur.execute("""UPDATE jobs SET state='CANCELED', finished=now()
+                WHERE state='CANCELING' AND worker IS null""")
+            if cur.rowcount > 0:
+                print(f"Watchdog found {cur.rowcount} canceling jobs without worker.")
+
+            cur.execute("""UPDATE jobs SET state='CI_ERROR', finished=now()
+                WHERE state != 'NEW' AND finished IS null
+                AND (age(now(), heartbeat) > INTERVAL '5 minutes')""")
+            if cur.rowcount > 0:
+                print(f"Watchdog found {cur.rowcount} jobs without heartbeat.")
 
     # ----------------------------------------------------------------------------------
     def patch_job_annotations(
