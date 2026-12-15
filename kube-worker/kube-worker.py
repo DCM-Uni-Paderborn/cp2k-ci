@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional, List, Literal, TypedDict
 
 import psycopg
+import psycopg_pool
 
 import kubernetes.config
 import kubernetes.client
@@ -48,19 +49,22 @@ def main() -> None:
     kube = kubernetes.client.CoreV1Api()
 
     # https://docs.cloud.google.com/sql/docs/postgres/iam-logins#cloud-sql-auth-proxy
-    db = psycopg.connect(
-        host="127.0.0.1",
-        user="cp2kci-backend@cp2k-org-project.iam",
-        dbname="cp2k-ci",
-        autocommit=True,
+    db_pool = psycopg_pool.ConnectionPool(
+        kwargs=dict(
+            host="127.0.0.1",
+            user="cp2kci-backend@cp2k-org-project.iam",
+            dbname="cp2k-ci",
+            autocommit=True,
+        )
     )
-    print(f"Opened database connection: {db}")
+    print(f"Opened database connection pool: {db_pool}")
 
     print("Starting main loop.")
     for i in itertools.count():
         try:
-            process_new(db, kube)
-            process_active(db, kube)
+            with db_pool.connection() as db:
+                process_new(db, kube)
+                process_active(db, kube)
         except:
             print(traceback.format_exc())
         sleep(5)

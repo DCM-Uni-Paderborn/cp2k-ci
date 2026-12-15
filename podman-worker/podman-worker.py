@@ -513,7 +513,7 @@ def spack_cache_exec(args: List[str]) -> None:
 # ======================================================================================
 def collect_garbage(workers: List[Worker]) -> None:
     print("\nCollecting garbage...")
-    spack_cache_remove_old_than(days=30)
+    spack_cache_remove_old_than(days=14)
     subprocess.run(["buildah", "rm", "--all"])
     subprocess.run(["podman", "container", "prune", "-f"])  # free up locks, limit 2048
     subprocess.run(["podman", "image", "prune", "-a", "-f", "--filter=until=24h"])

@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional, List, TypedDict
 
 from target import Target, TargetName
 
-import psycopg
+import psycopg_pool
 import google.auth.transport.requests
 import google.auth.compute_engine
 
@@ -82,13 +82,15 @@ class JobsUtil:
         self.output_bucket = output_bucket
 
         # https://docs.cloud.google.com/sql/docs/postgres/iam-logins#cloud-sql-auth-proxy
-        self.db = psycopg.connect(
-            host="127.0.0.1",
-            user="cp2kci-backend@cp2k-org-project.iam",
-            dbname="cp2k-ci",
-            autocommit=True,
+        self.db_pool = psycopg_pool.ConnectionPool(
+            kwargs=dict(
+                host="127.0.0.1",
+                user="cp2kci-backend@cp2k-org-project.iam",
+                dbname="cp2k-ci",
+                autocommit=True,
+            )
         )
-        print(f"Opened database connection: {self.db }")
+        print(f"Opened database connection pool: {self.db_pool}")
 
     # ----------------------------------------------------------------------------------
     def get_upload_url(
@@ -117,44 +119,47 @@ class JobsUtil:
 
     # ----------------------------------------------------------------------------------
     def list_jobs(self) -> List[Job]:
-        with self.db.cursor() as cur:
-            cur.execute(
-                """SELECT name, state, annotations FROM jobs
-                WHERE finished IS null OR (age(now(), finished) < INTERVAL '3 hours')"""
-            )
-            jobs = [
-                Job(name=row[0], state=row[1], annotations=row[2])
-                for row in cur.fetchall()
-            ]
+        with self.db_pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """SELECT name, state, annotations FROM jobs
+                    WHERE finished IS null OR (age(now(), finished) < INTERVAL '3 hours')"""
+                )
+                jobs = [
+                    Job(name=row[0], state=row[1], annotations=row[2])
+                    for row in cur.fetchall()
+                ]
         return jobs
 
     # ----------------------------------------------------------------------------------
     def cancel_job(self, job: Job) -> None:
         if job.state in ("NEW", "QUEUING", "RUNNING"):
-            with self.db.cursor() as cur:
-                cur.execute(
-                    "UPDATE jobs SET state='CANCELING' WHERE name=%s", (job.name,)
-                )
+            with self.db_pool.connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE jobs SET state='CANCELING' WHERE name=%s", (job.name,)
+                    )
 
     # ----------------------------------------------------------------------------------
     def check_all_job_healths(self) -> None:
-        with self.db.cursor() as cur:
-            cur.execute(f"""UPDATE jobs SET state='CANCELING'
-                WHERE finished IS null
-                AND (age(now(), created) > INTERVAL '{MAX_JOB_AGE_HOURS} hours')""")
-            if cur.rowcount > 0:
-                print(f"Watchdog found {cur.rowcount} jobs that are too old.")
+        with self.db_pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"""UPDATE jobs SET state='CANCELING'
+                    WHERE finished IS null
+                    AND (age(now(), created) > INTERVAL '{MAX_JOB_AGE_HOURS} hours')""")
+                if cur.rowcount > 0:
+                    print(f"Watchdog found {cur.rowcount} jobs that are too old.")
 
-            cur.execute("""UPDATE jobs SET state='CANCELED', finished=now()
-                WHERE state='CANCELING' AND worker IS null""")
-            if cur.rowcount > 0:
-                print(f"Watchdog found {cur.rowcount} canceling jobs without worker.")
+                cur.execute("""UPDATE jobs SET state='CANCELED', finished=now()
+                    WHERE state='CANCELING' AND worker IS null""")
+                if cur.rowcount > 0:
+                    print(f"Watchdog found {cur.rowcount} canceling jobs wo/ worker.")
 
-            cur.execute("""UPDATE jobs SET state='CI_ERROR', finished=now()
-                WHERE state != 'NEW' AND finished IS null
-                AND (age(now(), heartbeat) > INTERVAL '5 minutes')""")
-            if cur.rowcount > 0:
-                print(f"Watchdog found {cur.rowcount} jobs without heartbeat.")
+                cur.execute("""UPDATE jobs SET state='CI_ERROR', finished=now()
+                    WHERE state != 'NEW' AND finished IS null
+                    AND (age(now(), heartbeat) > INTERVAL '5 minutes')""")
+                if cur.rowcount > 0:
+                    print(f"Watchdog found {cur.rowcount} jobs without heartbeat.")
 
     # ----------------------------------------------------------------------------------
     def patch_job_annotations(
@@ -171,11 +176,12 @@ class JobsUtil:
             report_blob.patch()
 
         # update database
-        with self.db.cursor() as cur:
-            cur.execute(
-                "UPDATE jobs SET annotations=%s WHERE name=%s",
-                (json.dumps(new_annotations), job.name),
-            )
+        with self.db_pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE jobs SET annotations=%s WHERE name=%s",
+                    (json.dumps(new_annotations), job.name),
+                )
 
     # ----------------------------------------------------------------------------------
     def now(self) -> str:
@@ -245,19 +251,20 @@ class JobsUtil:
         offloadable = target.nodepool not in ("pool-arm", "default-pool")
 
         # insert into database
-        with self.db.cursor() as cur:
-            cur.execute(
-                """INSERT INTO jobs (name, spec, annotations, priority, offloadable, nodepool)
-                    VALUES (%s, %s, %s, %s, %s, %s)""",
-                (
-                    job_name,
-                    json.dumps(job_spec),
-                    json.dumps(job_annotations),
-                    priority,
-                    offloadable,
-                    target.nodepool,
-                ),
-            )
+        with self.db_pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """INSERT INTO jobs (name, spec, annotations, priority, offloadable, nodepool)
+                        VALUES (%s, %s, %s, %s, %s, %s)""",
+                    (
+                        job_name,
+                        json.dumps(job_spec),
+                        json.dumps(job_annotations),
+                        priority,
+                        offloadable,
+                        target.nodepool,
+                    ),
+                )
 
 
 # EOF
