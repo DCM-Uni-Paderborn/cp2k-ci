@@ -77,10 +77,10 @@ def main() -> None:
 
             # Free disk space when all workers are idle.
             if len(idle_workers) == len(workers):
-                collect_garbage(workers)
+                collect_garbage(workers, disks=config["disks"])
                 last_garbage_collection = now()
 
-        if idle_workers:  # ask for new job
+        if idle_workers and disks_free_enough(config["disks"]):  # ask for new job
             for nodepools in {w.nodepools for w in idle_workers}:
                 idle_worker = next(w for w in idle_workers if w.nodepools == nodepools)
                 # New jobs get assigned to the worker that makes the POST request.
@@ -511,16 +511,28 @@ def spack_cache_exec(args: List[str]) -> None:
 
 
 # ======================================================================================
-def collect_garbage(workers: List[Worker]) -> None:
+def disks_free_enough(disks: List[str]) -> bool:
+    usages = [shutil.disk_usage(path) for path in disks]
+    return all(du.free / du.total > 0.2 for du in usages)  # 20% free ought to be enough
+
+
+# ======================================================================================
+def collect_garbage(workers: List[Worker], disks: List[str]) -> None:
     print("\nCollecting garbage...")
-    spack_cache_remove_old_than(days=14)
-    subprocess.run(["buildah", "rm", "--all"])
-    subprocess.run(["podman", "container", "prune", "-f"])  # free up locks, limit 2048
-    subprocess.run(["podman", "image", "prune", "-a", "-f", "--filter=until=24h"])
-    subprocess.run(["podman", "system", "renumber"])  # seems to help with locks too
     for w in workers:
         shutil.rmtree(w.tmpdir, ignore_errors=True)
-    print("Garbage collection done.\n")
+    subprocess.run(["buildah", "rm", "--all"])
+    subprocess.run(["podman", "container", "prune", "-f"])  # free up locks, limit 2048
+
+    # Clear old cache entries until disks are free enough.
+    for i in range(50, -1, -1):
+        spack_cache_remove_old_than(days=i)
+        subprocess.run(["podman", "image", "prune", "-a", "-f", f"--filter=until={i}h"])
+        if disks_free_enough(disks):
+            break
+
+    subprocess.run(["podman", "system", "renumber"])  # seems to help with locks too
+    print(f"Garbage collection done (kept {i} days/hours of cache).\n")
 
 
 # ======================================================================================
