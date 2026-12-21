@@ -16,7 +16,7 @@ CSCS_PASSWORD = pathlib.Path("/var/secrets/cscs-ci/password").read_text()
 
 
 # ======================================================================================
-def main():
+def main() -> None:
     # Translate GIT_BRANCH to CSCS-CI's ref.
     git_branch = os.environ["GIT_BRANCH"]
     if git_branch == "master":
@@ -34,7 +34,10 @@ def main():
     auth = HTTPBasicAuth(CSCS_USERNAME, CSCS_PASSWORD)
     r = requests.post(trigger_url, auth=auth, data=spec_yaml.encode("utf8"))
     r.raise_for_status()
-    req_id = re.search(r"\?reqId=(\w+)", r.text).group(1)
+    match = re.search(r"\?reqId=(\w+)", r.text)
+    if match is None:
+        raise ValueError("CSCS did not return a pipeline request ID")
+    req_id = match.group(1)
 
     while True:
         output = []
@@ -72,14 +75,14 @@ def main():
 
 
 # ======================================================================================
-def get_url(url: str):
+def get_url(url: str) -> str:
     r = requests.get(url)
     r.raise_for_status()
     return r.text
 
 
 # ======================================================================================
-def format_title(title: str):
+def format_title(title: str) -> list[str]:
     return [
         "",
         " ╔" + "═" * 98 + "╗",
@@ -90,7 +93,7 @@ def format_title(title: str):
 
 
 # ======================================================================================
-def upload_report(content: str):
+def upload_report(content: str) -> None:
     url = os.environ["REPORT_UPLOAD_URL"]
     headers = {
         "content-type": "text/plain;charset=utf-8",
