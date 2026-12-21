@@ -70,17 +70,19 @@ def main() -> None:
 
     # Main loop.
     while True:
+        disks_ok = disks_free(config["disks"], percent=10)
         idle_workers = [w for w in workers if w.is_idle()]
         if len(idle_workers) != prev_num_idle_workers:
-            print(f"{len(workers) - len(idle_workers)} / {len(workers)} workers busy")
+            num_busy = len(workers) - len(idle_workers)
+            print(f"{num_busy} / {len(workers)} workers busy (disks ok: {disks_ok})")
             prev_num_idle_workers = len(idle_workers)
 
             # Free disk space when all workers are idle.
             if len(idle_workers) == len(workers):
-                collect_garbage(workers)
+                collect_garbage(workers, disks=config["disks"])
                 last_garbage_collection = now()
 
-        if idle_workers:  # ask for new job
+        if idle_workers and disks_ok:  # ask for new job
             for nodepools in {w.nodepools for w in idle_workers}:
                 idle_worker = next(w for w in idle_workers if w.nodepools == nodepools)
                 # New jobs get assigned to the worker that makes the POST request.
@@ -511,16 +513,28 @@ def spack_cache_exec(args: List[str]) -> None:
 
 
 # ======================================================================================
-def collect_garbage(workers: List[Worker]) -> None:
+def disks_free(disks: List[str], percent: int) -> bool:
+    usages = [shutil.disk_usage(path) for path in disks]
+    return all(du.free / du.total > percent / 100 for du in usages)
+
+
+# ======================================================================================
+def collect_garbage(workers: List[Worker], disks: List[str]) -> None:
     print("\nCollecting garbage...")
-    spack_cache_remove_old_than(days=30)
-    subprocess.run(["buildah", "rm", "--all"])
-    subprocess.run(["podman", "container", "prune", "-f"])  # free up locks, limit 2048
-    subprocess.run(["podman", "image", "prune", "-a", "-f", "--filter=until=24h"])
-    subprocess.run(["podman", "system", "renumber"])  # seems to help with locks too
     for w in workers:
         shutil.rmtree(w.tmpdir, ignore_errors=True)
-    print("Garbage collection done.\n")
+    subprocess.run(["buildah", "rm", "--all"])
+    subprocess.run(["podman", "container", "prune", "-f"])  # free up locks, limit 2048
+
+    # Clear old cache entries until disks are free enough.
+    for i in range(50, -1, -1):
+        spack_cache_remove_old_than(days=i)
+        subprocess.run(["podman", "image", "prune", "-a", "-f", f"--filter=until={i}h"])
+        if disks_free(disks, percent=30):
+            break
+
+    subprocess.run(["podman", "system", "renumber"])  # seems to help with locks too
+    print(f"Garbage collection done (kept {i} days/hours of cache).\n")
 
 
 # ======================================================================================

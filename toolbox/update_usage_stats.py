@@ -8,19 +8,23 @@ from dataclasses import dataclass
 from collections import defaultdict
 from typing import Dict
 
-import google.auth  # type: ignore
+import google.auth
 import google.cloud.storage  # type: ignore
 
 gcp_project = google.auth.default()[1]
 storage_client = google.cloud.storage.Client(project=gcp_project)
 output_bucket = storage_client.get_bucket("cp2k-ci")
 
+
 @dataclass
 class Stats:
     count: int = 0
     hours: float = 0.0
 
-stats_per_month_per_target: Dict[str, Dict[str, Stats]] = defaultdict(lambda: defaultdict(Stats))
+
+stats_per_month_per_target: Dict[str, Dict[str, Stats]] = defaultdict(
+    lambda: defaultdict(Stats)
+)
 
 report_iterator = output_bucket.list_blobs(prefix="run-")
 for page in report_iterator.pages:
@@ -45,7 +49,9 @@ for month in sorted(stats_per_month_per_target, reverse=True):
     stats_per_target = stats_per_month_per_target[month]
     usage_lines.append("Target                          Count     Hours")
     usage_lines.append("-----------------------------------------------")
-    for target, s in sorted(stats_per_target.items(), key=lambda kv: kv[1].hours, reverse=True):
+    for target, s in sorted(
+        stats_per_target.items(), key=lambda kv: kv[1].hours, reverse=True
+    ):
         usage_lines.append(f"{target:30s} {s.count:6d} {s.hours:9.1f}")
     usage_lines.append("-----------------------------------------------")
     total_count = sum(s.count for s in stats_per_target.values())
