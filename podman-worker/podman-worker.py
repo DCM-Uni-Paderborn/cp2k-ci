@@ -468,7 +468,7 @@ def spack_cache_start() -> None:
                 "--detach",
                 "-p",
                 "9000:9000",
-                "quay.io/minio/minio",
+                "docker.io/pgsty/minio",
                 "server",
                 "/data",
             ],
