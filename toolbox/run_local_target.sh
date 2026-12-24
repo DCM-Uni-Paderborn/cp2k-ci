@@ -124,18 +124,34 @@ done
 # Disable buildkit for now because its new output breaks the CI and Dashboard.
 export DOCKER_BUILDKIT=0
 
-# The order of the --cache-from images matters!
-# Since builds step are usually not reproducible, there can be multiple suitable
-# layers in the cache. Preferring prevalent images should counteract divergence.
-if ! docker build \
-       --memory "${MEMORY_LIMIT_MB}m" \
-       --cache-from "${cache_image}:master" \
-       --cache-from "${target_image}:master" \
-       --cache-from "${target_image}:${branch}" \
-       --tag "${target_image}:${branch}" \
-       --file ".${DOCKERFILE}" \
-       --shm-size=1g \
-       "${build_args_flags[@]}" ".${BUILD_PATH}" |& tee -a "${REPORT}" ; then
+function build_image {
+    docker build \
+        --memory "${MEMORY_LIMIT_MB}m" \
+        "$@" \
+        --tag "${target_image}:${branch}" \
+        --file ".${DOCKERFILE}" \
+        --shm-size=1g \
+        "${build_args_flags[@]}" ".${BUILD_PATH}" |& tee -a "${REPORT}"
+}
+
+function build_target {
+    if [ "${USE_CACHE}" != "yes" ] ; then
+        build_image --no-cache
+        return
+    fi
+
+    # Prefer common layers to avoid diverging caches across branches.
+    build_image --cache-from "${cache_image}:master" \
+                --cache-from "${target_image}:master" \
+                --cache-from "${target_image}:${branch}" && return 0
+
+    # Retry only a Docker cache restore failure, not a failed build step.
+    tail -n 1 "${REPORT}" | grep -q '^failed to restore cached image from "sha256:' || return 1
+    echo "Retrying Docker build without the layer cache." | tee -a "${REPORT}"
+    build_image --no-cache
+}
+
+if ! build_target ; then
   # Build failed, salvage last succesful step.
   last_layer=$(docker images --quiet | head -n 1)
   docker tag "${last_layer}" "${target_image}:${branch}"
