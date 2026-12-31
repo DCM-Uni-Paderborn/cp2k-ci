@@ -6,10 +6,12 @@ import sys
 import json
 from typing import Any
 
-import google.auth  # type: ignore
+import google.auth
 import google.cloud.pubsub  # type: ignore
 
 project = google.auth.default()[1]
+if not project:
+    raise RuntimeError("No default Google Cloud project configured")
 publish_client = google.cloud.pubsub.PublisherClient()
 pubsub_topic = "projects/" + project + "/topics/cp2kci-topic"
 
